@@ -1,0 +1,7 @@
+{
+  "name": "backrooms-co",
+  "private": true,
+  "type": "module",
+  "description": "package.json is only for the local test harness (npm test). Bloxd does not use it.",
+  "scripts": { "test": "node test/run.js" }
+}
