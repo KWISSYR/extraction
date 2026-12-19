@@ -72,6 +72,32 @@ export const CFG = {
   WATCHER: { cone: 20, stareTicks: 50, range: 32, warpCooldown: 160, effectMs: 4500 },
   MIMIC: { damage: 22, runSpeed: 8.5 },
 
+  // ======================================================================
+  // ---- Monster visual redesign (horrors_look.js + monster-design.js) ----
+  // Presentation only: nothing here feeds back into AI, damage, ranges or the director.
+  // ENABLED:false restores the exact v9 look (legacy parts, no rotation, no keyframes).
+  // Colours, proportions, part lists and animation poses live in monster-design.js.
+  // ======================================================================
+  HORROR_LOOK: {
+    ENABLED: true,
+    ROT_UNIT: "auto",        // "auto" = probe the engine's rotation units once (only used to apply ROT_ADJUST); "deg"/"rad" forces it
+    ROT_ADJUST: 0,           // extra DEGREES of heading on every synced part if they face the wrong way in playtest
+    ROT_PARTS: true,         // false = v9 axis-aligned follower boxes (no heading copy at all)
+    FACE_TRACK: true,        // the Watcher slowly turns to face whoever is staring at it (visual only)
+    LIGHT_GATE: true,        // detail parts (teeth/face) are hidden per player unless lit: flashlight cone, a lit lamp, or GATE_FORCE blocks
+    GATE_FORCE: 6,           // blocks at which detail is readable without any light
+    GATE_LAMP: 9,            // horizontal blocks from a lit lamp that count as light
+    GATE_CONE: 38,           // half-angle of the flashlight cone (matches DARKNESS.torchAngle)
+    DECALS: true,            // pooled footprint / drag-mark boxes (2 per monster, repositioned, hideDist 8)
+    LOD: { DETAIL_SKIP: 20, PARTICLE_RANGE: 26, ORBIT_HIDE: 20 }, // DETAIL_SKIP: stop syncing gated detail past this; PARTICLE_RANGE: fx range; ORBIT_HIDE: shard hideDist
+    BUDGET: { MAX_PER_MONSTER: 20, LIVE_TOTAL: 340, BOX_FIXED_EST: 27 }, // LIVE_TOTAL: past this, new detail (pri >= 2) is not created; BOX_FIXED_EST: fixed labels for the !parts stress line
+    ESCALATION: { DAY: [8, 15, 20], LIVES: 1, HUNT: 1, DREAD: 0.7, MIN_INTENSITY: 0.5 }, // day always counts; lives/hunt/dread only at INTENSITY >= MIN_INTENSITY; INTENSITY <= 0 => tier 0 (calm)
+    PAUSE: { EVERY: [120, 260], LEN: [30, 60], TIER_MUL: 2 },          // wrong mid-stride pauses while idle (ticks); longer at escalation tier >= 3
+    REVEAL: { STEP_TICKS: 3, RISE_TICKS: 10, LID_RISE: 0.45, LID_OPEN: 0.3, LID_SHUT: 0.06 }, // Mimic unfold: part batches >= STEP_TICKS apart, chest rises over RISE_TICKS, lid tilt drifts between LID_SHUT and LID_OPEN
+    FEED: { TICKS: 60, RANGE: 32 },                                      // "it took someone" pose + drips (visual only, set from director.onTeammateLost)
+    ELITES: { ENABLED: false, MIN_DAY: 12, MAX: 2, VEILED_CHANCE: 0.15, RAW_CHANCE: 0.15 }, // visual-only reskins; no new AI
+  },
+
   // ---- Map generation ----
   // Relative weights for rooms with 2+ exits. A weight of 0 disables that type here.
   ROOM_WEIGHTS: { hall: 30, office: 0, flooded: 16, flicker: 18, shaft: 16, highloot: 6 },

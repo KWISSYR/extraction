@@ -1741,6 +1741,308 @@ await test("lift/title/story switches: every scene can be turned off and the cla
 }));
 
 // ======================================================================
+console.log("\nmonster visual redesign (horrors_look + monster-design)");
+// ======================================================================
+const lookMod = await import("../monster-design.js");
+const { partsFor, visualTier } = lookMod;
+const LOOK = CFG.HORROR_LOOK;
+const withLook = (on, fn) => { const old = LOOK.ENABLED; LOOK.ENABLED = on; try { return fn(); } finally { LOOK.ENABLED = old; } };
+const lookPartsOf = (h, g) => { const st = g.horrors.look.L.get(h); return st ? [...st.parts.values()] : []; };
+/** mature look state: all staggered parts materialised (max due = pri*6 <= 18 ticks) */
+const mature = (g, w, h) => { tickW(g, w, 26); return g.horrors.look.L.get(h); };
+
+await test("budget: day 1 / 12 / 20 with 1 and 4 players stays under the caps, with exact part counts", () => {
+  for (const day of [1, 12, 20]) for (const n of [1, 4]) {
+    const { w, g } = fresh();
+    const ps = [];
+    for (let i = 0; i < n; i++) ps.push(join(w, g, "b" + day + "_" + i, TUT));
+    g.economy.day = day; g.economy.baseQuota = g.economy.quotaForDay(day);
+    startShift(g);
+    for (let i = 0; i < 60; i++) { w.stepMobs(); g.tick(); } // parts mature (due <= 18 ticks)
+    const look = g.horrors.look, st = look.stats();
+    assert.ok(g.horrors.list.length > 0, `day ${day}: monsters spawned`);
+    assert.ok(w.meshAudioCount() <= 400, `day ${day} x ${n}p: mesh+audio ${w.meshAudioCount()} <= 400`);
+    assert.ok(st.live <= LOOK.BUDGET.LIVE_TOTAL, `day ${day}: look live ${st.live} <= ${LOOK.BUDGET.LIVE_TOTAL}`);
+    for (const h of g.horrors.list) {
+      const s = look.L.get(h);
+      assert.ok(s.attachN <= 6 && s.entN <= LOOK.BUDGET.MAX_PER_MONSTER, `day ${day}: ${h.kind} parts ${s.attachN}+${s.entN}`);
+      // exact: the monster shows precisely the parts its tier asks for (catches double-creation)
+      const want = partsFor(h.kind, s.tier, { elite: s.elite, revealed: s.revealed, decals: LOOK.DECALS });
+      assert.equal(s.attachN, want.filter((x) => x.node).length, `day ${day}: ${h.kind} attachments`);
+      assert.equal(s.entN, want.filter((x) => !x.node).length, `day ${day}: ${h.kind} entities`);
+    }
+    for (const p of ps) {
+      const pos = w.players.get(p.id).pos;
+      assert.ok(w.kindCountWithin("Box", pos, 40) <= 100, `day ${day}: Box within 40 <= 100 (nearest-kind rule)`);
+    }
+    // per-owner tracking: look parts are attributed to the look layer, legacy parts to the manager
+    const owners = new Set(Array.from(w.ents.values()).filter((e) => e.kind === "mesh").map((e) => e.owner));
+    for (const o of owners) assert.ok(!o || o.endsWith(".js"), "owner recorded as a source file: " + o);
+    assert.ok(owners.has("horrors_look.js"), `day ${day}: look owns its parts`);
+    g.horrors.despawnAll();
+  }
+});
+
+await test("parts follow and orient: entity parts track the mob, headings are copied, delta-gated sync", () => {
+  const { w, g, ps, P } = arena(1);
+  const p = ps[0];
+  face(w, p, [0, 0, -1]); // look away: it chases and its body heading becomes meaningful
+  const h = g.horrors.spawn("stalker", P[0], P[1], P[2] + 14);
+  tickW(g, w, 40);
+  const st = mature(g, w, h);
+  assert.ok(st && st.attachN === 6 && st.entN > 0, "attachments + entities exist");
+  const mobPos = h.pos.slice();
+  for (const part of lookPartsOf(h, g)) {
+    if (!part.eid) continue; // attachments ride the skeleton: no world pos of their own
+    const e = w.ents.get(part.eid);
+    assert.ok(e, "part entity alive");
+    const d = Math.hypot(e.pos[0] - mobPos[0], e.pos[1] - mobPos[1], e.pos[2] - mobPos[2]);
+    assert.ok(d <= 3.4, "part follows within offset (" + d.toFixed(2) + ")");
+    if (part.spec.face !== false && LOOK.ROT_PARTS) {
+      const mh = w.ents.get(h.mobId).heading;
+      if (mh != null && part.head != null) assert.ok(Math.abs(part.head - mh) < 0.01, "heading copied from the mob");
+    }
+  }
+  assert.ok(w.headingLog.length > 0 && w.anims.some((a) => a.eId === h.mobId), "rotation + animation calls recorded");
+  // delta gate: while it stands frozen (watched), repeated syncs do not re-send positions
+  face(w, p, [0, 0, 1]); tickW(g, w, 20);
+  if (h.frozen) {
+    const before = w.meshUpdates.length;
+    tickW(g, w, 20);
+    assert.equal(w.meshUpdates.length, before, "no setPosition spam while nothing moves");
+  }
+});
+
+await test("cleanup: remove, external despawn, round end and player leave free every look part; many shifts do not leak", () => {
+  withFear({ ENABLED: false, SCRATCH: { COUNT: 0 } }, () => { // quiet director: no random scratch labels moving the baseline
+    const { w, g, ps, P } = arena(1); // already an active shift
+    const p = ps[0];
+    const settle = () => { for (let i = 0; i < 40; i++) { w.stepMobs(); g.tick(); } };
+    settle();
+    const base = w.meshAudioCount();
+    const hs = [];
+    for (let i = 0; i < 6; i++) hs.push(g.horrors.spawn(["stalker", "hound", "watcher"][i % 3], P[0] + (i % 3) * 4, P[1], P[2] + 6 + i));
+    tickW(g, w, 30);
+    const full = w.meshAudioCount();
+    assert.ok(full > base + 20, "parts were created (" + (full - base) + ")");
+    // 1) remove()
+    g.horrors.remove(hs[0]);
+    assert.equal(g.horrors.look.L.has(hs[0]), false, "look state dropped on remove");
+    assert.ok(w.attachLog.some((a) => a.eId === hs[0].mobId && a.type === null), "attachments detached");
+    // 2) external despawn (death path): the mob entity vanishes under us
+    w.ents.delete(hs[1].mobId);
+    tickW(g, w, 4);
+    assert.equal(g.horrors.look.L.has(hs[1]), false, "onMobDespawned detaches the look");
+    // 3) despawnAll (round end path) returns to the baseline
+    g.horrors.despawnAll();
+    assert.equal(g.horrors.look.L.size, 0, "no look state left");
+    assert.equal(w.meshAudioCount(), base, "mesh back to baseline after despawnAll (" + w.meshAudioCount() + " vs " + base + ")");
+    // 4) several more full shifts in the same world: the count comes back every time
+    let mark = null;
+    for (let k = 0; k < 3; k++) {
+      endShift(g); nextIntermission(g);
+      startShift(g); settle();
+      g.horrors.despawnAll();
+      const now = w.meshAudioCount();
+      if (mark == null) mark = now; else assert.equal(now, mark, "shift " + k + " leaked mesh (" + now + " vs " + mark + ")");
+    }
+    assert.equal(g.horrors.look.L.size, 0);
+    // 5) player leave mid-shift with a monster alive: nothing throws, nothing leaks
+    g.horrors.spawn("watcher", P[0] + 5, P[1], P[2] + 5);
+    tickW(g, w, 20);
+    g.leave(p.id); removePlayer(w, p.id);
+    tickW(g, w, 30);
+    assert.equal(w.violations.length, 0, "no contract violations after a leave");
+    g.horrors.despawnAll();
+    assert.equal(g.horrors.look.L.size, 0);
+  });
+});
+
+await test("escalation: visual tiers from day/lives/hunting/dread, and a tier override reconciles parts both ways", () => {
+  assert.equal(visualTier({ day: 1, lives: 3, intensity: 1 }), 0, "day 1, calm lives");
+  assert.equal(visualTier({ day: 8, lives: 3, intensity: 1 }), 1);
+  assert.equal(visualTier({ day: 15, lives: 3, intensity: 1 }), 2);
+  assert.equal(visualTier({ day: 20, lives: 3, intensity: 1 }), 3);
+  assert.equal(visualTier({ day: 20, lives: 3, hunting: true, intensity: 1 }), 4, "hunting adds one");
+  assert.equal(visualTier({ day: 20, lives: 1, hunting: true, dread: 0.9, intensity: 1 }), 5, "capped at 5");
+  assert.equal(visualTier({ day: 20, lives: 1, hunting: true, dread: 0.9, intensity: 0 }), 0, "intensity 0 = calm");
+  assert.equal(visualTier({ day: 20, lives: 1, intensity: 0.4 }), 3, "below MIN_INTENSITY: day only");
+  const { w, g, P } = arena(1);
+  const h = g.horrors.spawn("hound", P[0] + 6, P[1], P[2] + 6);
+  const base = mature(g, w, h);
+  const sizeOf = (st, id) => { const p = st.parts.get(id); return p && Array.isArray(p.size) ? p.size[1] : null; };
+  const baseHead = sizeOf(base, "head");
+  assert.ok(base.parts.has("eye1") && !base.parts.get("eye1").glow, "tier 1: eyes are not embers yet");
+  h.tierOverride = 4;
+  tickW(g, w, 8);
+  const up = g.horrors.look.L.get(h);
+  assert.equal(up.tier, 4, "override applied");
+  const wantUp = partsFor("hound", 4, { elite: up.elite, revealed: true, decals: LOOK.DECALS }).filter((x) => !x.node).length;
+  assert.equal(up.entN, wantUp, "exactly the tier-4 parts");
+  const upHead = sizeOf(up, "head");
+  assert.ok(upHead > baseHead, "escalation stretches the silhouette (" + baseHead + " -> " + upHead + ")");
+  assert.ok(up.parts.get("eye1").glow, "tier 3+ turns the eyes embers");
+  h.tierOverride = 0;
+  tickW(g, w, 8);
+  const down = g.horrors.look.L.get(h); // NB: the same state object, read after the change
+  assert.equal(down.tier, 0, "override cleared downward");
+  assert.equal(down.entN, partsFor("hound", 0, { elite: false, revealed: true, decals: LOOK.DECALS }).filter((x) => !x.node).length, "parts removed again");
+  assert.ok(sizeOf(down, "head") < upHead, "de-escalation shrinks the parts back (" + sizeOf(down, "head") + " < " + upHead + ")");
+  assert.ok(!down.parts.get("eye1").glow, "and the ember eyes go out");
+  assert.equal(w.violations.length, 0);
+});
+
+await test("calm look: REDUCED_EFFECTS never snaps a keyframe; intensity 0 gives tier 0 and no particles", () => {
+  // reduced: a chasing monster's schema must contain no discontinuity keyframes
+  const a = arena(1);
+  // the player stays put (views refresh every LOS_EVERY ticks, so moving it makes
+  // the monster's threat check see a stale position); the MONSTER is held at 8
+  // blocks instead, which is what stateOf measures
+  const h = a.g.horrors.spawn("stalker", a.P[0] + 7, a.P[1], a.P[2] + 7);
+  const pp = [a.P[0] - 4, a.P[1], a.P[2] - 4];
+  place(a.g, a.w, a.ps[0], pp); // NB: through the helper — a.ps entries are game records, not the mock's player objects
+  withFear({ REDUCED_EFFECTS: true }, () => {
+    for (let i = 0; i < 60; i++) {
+      const dx = h.pos[0] - pp[0], dz = h.pos[2] - pp[2];
+      const L = Math.hypot(dx, dz) || 1;
+      // reposition the mob ENTITY: the manager re-syncs h.pos from it every tick
+      const mob = a.w.ents.get(h.mobId);
+      if (mob) mob.pos = [pp[0] + dx / L * 8, h.pos[1], pp[2] + dz / L * 8];
+      face(a.w, a.ps[0], [-dx / L, 0, -dz / L]); // facing away from the monster: never frozen
+      a.w.stepMobs(); a.g.tick();
+    }
+    const mine = a.w.anims.filter((x) => x.eId === h.mobId);
+    assert.ok(mine.length > 0, "it animated");
+    const raw = JSON.stringify(mine.map((x) => x.schema));
+    assert.ok(!raw.includes('"pre"') && !raw.includes('"post"'), "no stop-motion hitch under REDUCED_EFFECTS");
+    assert.ok(mine.some((x) => x.durationMs === 620 || x.durationMs === 540),
+      "it did chase (gait schemas were exercised); saw " + JSON.stringify(mine.map((x) => x.durationMs))
+      + " state=" + (a.g.horrors.look.L.get(h) || {}).state
+      + " near=" + a.g.horrors.look.threatNear(h) + " frozen=" + h.frozen
+      + " ai=" + JSON.stringify(a.w.ents.get(h.mobId).ai)
+      + " dist=" + Math.hypot(h.pos[0] - pp[0], h.pos[2] - pp[2]).toFixed(2)
+      + " posOf=" + JSON.stringify(a.g.horrors.look.posOf(h.targetId))
+      + " rec=" + JSON.stringify({ loc: a.g.players.get(a.p) && a.g.players.get(a.p).loc, alive: a.g.players.get(a.p) && a.g.players.get(a.p).alive })
+      + " view=" + JSON.stringify(a.g.views.get(h.targetId)));
+  });
+  // intensity 0: everything the look does goes quiet
+  const b = arena(1);
+  const h2 = b.g.horrors.spawn("hound", b.P[0] + 5, b.P[1], b.P[2] + 5);
+  withFear({ INTENSITY: 0 }, () => {
+    tickW(b.g, b.w, 40);
+    const st = b.g.horrors.look.L.get(h2);
+    assert.equal(st.tier, 0, "calm tier");
+    const want = partsFor("hound", 0, { elite: false, revealed: true, decals: LOOK.DECALS }).filter((x) => !x.node).length;
+    assert.equal(st.entN, want, "base parts only");
+    assert.equal(b.w.particles.length, 0, "no particle effects at intensity 0");
+  });
+  assert.equal(a.w.violations.length, 0, "a calm look never breaches the contract");
+});
+
+await test("master switch: HORROR_LOOK.ENABLED off restores the exact v9 look (red eyes, legacy parts, no keyframes)", () => {
+  withLook(false, () => {
+    const { w, g, P } = arena(1);
+    const h = g.horrors.spawn("stalker", P[0] + 5, P[1], P[2] + 5);
+    tickW(g, w, 26);
+    const reds = [...w.ents.values()].filter((e) => e.kind === "mesh" && e.opts && e.opts.diffuseColor
+      && e.opts.diffuseColor[0] === 255 && e.opts.diffuseColor[1] === 0 && e.opts.diffuseColor[2] === 0);
+    assert.ok(reds.length >= 2, "v9 red eyes present (" + reds.length + ")");
+    assert.equal(g.horrors.look.L.has(h), false, "look layer not attached");
+    assert.equal(w.anims.filter((a) => a.eId === h.mobId).length, 0, "no animation schemas");
+    assert.ok([...w.ents.values()].some((e) => e.kind === "mesh" && e.owner === "horrors.js"), "legacy parts are the manager's");
+  });
+  withLook(true, () => {
+    const { w, g, P } = arena(1);
+    const h = g.horrors.spawn("stalker", P[0] + 5, P[1], P[2] + 5);
+    tickW(g, w, 26);
+    const reds = [...w.ents.values()].filter((e) => e.kind === "mesh" && e.opts && e.opts.diffuseColor
+      && e.opts.diffuseColor[0] === 255 && e.opts.diffuseColor[1] === 0 && e.opts.diffuseColor[2] === 0);
+    assert.equal(reds.length, 0, "no v9 red eyes with the look on");
+    assert.ok(g.horrors.look.L.has(h), "look layer attached");
+    assert.ok(w.anims.some((a) => a.eId === h.mobId), "keyframes applied");
+    assert.ok([...w.ents.values()].some((e) => e.kind === "mesh" && e.owner === "horrors_look.js"), "look owns the parts");
+  });
+});
+
+await test("AI parity: with a constant RNG the monster AI runs identically with the look on and off", () => {
+  const run = (on) => withFear({ ENABLED: false }, () => withLook(on, () => withRandom(0.5, () => {
+    const { w, g, ps, P } = arena(2, { day: 5 }); // constant RNG: identical facility, phases and decisions
+    const [a, b] = ps;
+    face(w, a, [0, 0, -1]); face(w, b, [0, 0, -1]);
+    g.horrors.spawn("stalker", P[0], P[1], P[2] + 16);
+    g.horrors.spawn("hound", P[0] + 10, P[1], P[2] + 4);
+    g.horrors.spawn("mimic", P[0] - 8, P[1], P[2] + 8);
+    for (let i = 0; i < 220; i++) { w.stepMobs(); g.tick(); }
+    const mobs = [...w.ents.values()].filter((e) => e.kind === "mob");
+    return {
+      ai: w.aiLog.map((x) => x.state).join(","),
+      pos: mobs.map((m) => m.pos.map((v) => v.toFixed(3)).join(",")).join("|"),
+      hits: w.hits.map((x) => x.type + ":" + x.pid).join(","),
+      frozen: g.horrors.list.map((h) => (h.frozen ? 1 : 0) + (h.targetId ? "t" : "") + (h.search ? "s" : "")).join(","),
+    };
+  })));
+  const on = run(true), off = run(false);
+  assert.ok(on.ai.length > 50, "AI actually ran: " + on.ai.slice(0, 60));
+  assert.equal(on.ai, off.ai, "same AI state sequence");
+  assert.equal(on.pos, off.pos, "same mob positions");
+  assert.equal(on.hits, off.hits, "same hits");
+  assert.equal(on.frozen, off.frozen, "same freeze/search/target flags");
+});
+
+await test("frozen when watched: the stalker's AI freeze drives a frozen visual state and a held pose", () => {
+  const { w, g, ps, P } = arena(1);
+  const p = ps[0];
+  face(w, p, [0, 0, 1]); // stare right at where it spawns
+  const h = g.horrors.spawn("stalker", P[0], P[1], P[2] + 12);
+  tickW(g, w, 55); // past the 40-tick spawn pose, and long enough for the watch to land
+  assert.equal(h.frozen, true, "AI froze it (unchanged v9 rule)");
+  const st = g.horrors.look.L.get(h);
+  assert.equal(st.state, "frozen", "visual state follows the AI flag");
+  const last = w.anims.filter((a) => a.eId === h.mobId).pop();
+  assert.ok(last && last.durationMs === 1400, "a hold-on-last-frame pose was applied");
+  // look away: it unfreezes and the walk/chase gait comes back
+  face(w, p, [0, 0, -1]);
+  tickW(g, w, 30);
+  assert.equal(h.frozen, false);
+  assert.notEqual(g.horrors.look.L.get(h).state, "frozen");
+});
+
+await test("mimic reveal: parts join in batches at least STEP_TICKS apart, never all at once", () => {
+  const { w, g, ps, P } = arena(1);
+  const t0 = w.tick || 0;
+  g.horrors.triggerMimic([P[0] + 8, P[1], P[2] + 8], ps[0]);
+  tickW(g, w, 30);
+  const ticks = [...new Set(w.created.filter((c) => c.owner === "horrors_look.js" && c.tick >= t0).map((c) => c.tick))].sort((a, b) => a - b);
+  assert.ok(ticks.length >= 3, "reveal created parts in waves: " + ticks.join(","));
+  for (let i = 1; i < ticks.length; i++) assert.ok(ticks[i] - ticks[i - 1] >= LOOK.REVEAL.STEP_TICKS, "waves >= STEP_TICKS apart: " + ticks.join(","));
+  const st = g.horrors.look.L.get(g.horrors.list[g.horrors.list.length - 1]);
+  assert.ok(st.revealed && st.entN > 0 && st.attachN >= 4, "the mouth exists after the reveal");
+  assert.ok(st.parts.has("lid") && st.parts.has("chest"), "lid + chest present");
+});
+
+await test("strict mock rejects undocumented option shapes (throwaway world, not part of the contract run)", () => {
+  const saved = globalThis.api;
+  const tw = createWorld(); // deliberately NOT pushed onto allWorlds
+  installMockApi(tw);
+  try {
+    api.playParticleEffect({ texture: "glint", pos1: [0, 0, 0], pos2: [0, 1, 0] }); // no hideDist, missing fields
+    api.attemptCreateMeshEntity("Box", { widht: 1, height: 1, depth: 1 });            // misspelled field
+    api.attemptCreateMeshEntity("Box", { width: 1, height: 1, depth: 1, blockName: "Obsidian" });
+    const mob = api.attemptSpawnMob("Zombie", 0, 0, 0);
+    api.animateEntity(mob, { animationDurationMs: 100, nodeAnimations: { NoseMesh: { timeline: [{ timeFraction: 2, rotation: [0, 0, 0] }] } } });
+    api.setEntityRotation(mob, [0, 90, 0]);                                          // array instead of x,y,z
+    api.setPosition("missing-entity", 1, 2, 3);
+    api.playParticleEffect({ presetId: "notARealPreset", pos1: [0, 0, 0], pos2: [0, 1, 0] });
+    const v = tw.violations.join("\n");
+    for (const need of ["missing required field 'hideDist'", "no field 'widht'", "unknown node 'NoseMesh'",
+      "timeFraction must be 0-1", "setEntityRotation takes", "setPosition on missing entity", "unknown presetId"]) {
+      assert.ok(v.includes(need), "mock flags " + need + "\ngot:\n" + v);
+    }
+    assert.equal(tw.undocumented.size, 0, "these members are all documented");
+  } finally { globalThis.api = saved; }
+});
+
+// ======================================================================
 console.log("\nAPI contract (whole run)");
 // ======================================================================
 await test("no undocumented api member was touched and no documented contract was broken during these tests", () => {

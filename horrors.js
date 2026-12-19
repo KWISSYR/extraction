@@ -3,6 +3,7 @@
 import { CFG } from "./config.js";
 import { safe, rint, rfloat, pick, vsub, vdot, vnorm, vlen, vdist, hdist, losClear, isValid, secs, clamp } from "./util.js";
 import { deleteMesh } from "./labels.js";
+import { HorrorLook } from "./horrors_look.js";
 
 const COS = (deg) => Math.cos((deg * Math.PI) / 180);
 const BASE_MOB = { stalker: "Zombie", hound: "Wolf", watcher: "Zombie", mimic: "Zombie" };
@@ -12,6 +13,7 @@ export class HorrorManager {
     this.ctx = ctx;
     this.list = [];
     this.byMob = new Map();
+    this.look = new HorrorLook(ctx, this); // visual redesign layer (CFG.HORROR_LOOK.ENABLED)
   }
 
   // ---------- spawn / despawn ----------
@@ -24,6 +26,7 @@ export class HorrorManager {
       biteUntil: 0, nextPatrol: 0, wp: null, orbit: [], nextSound: 0, nextTwitch: 0,
       nextReloc: this.ctx.tickN + secs(30), nextRetarget: 0,
       targetId: null, hunt: null, search: null,
+      visOverride: null, tierOverride: null, preview: false, revealed: false, // look layer / admin preview
     };
     this.configure(h);
     this.list.push(h);
@@ -33,6 +36,7 @@ export class HorrorManager {
 
   configure(h) {
     const id = h.mobId, S = (k, v) => safe(() => api.setMobSetting(id, k, v));
+    const look = !!CFG.HORROR_LOOK.ENABLED; // master switch: off = the exact v9 parts below
     S("maxHealth", 9999); S("initialHealth", 9999);
     S("onDeathItemDrops", []);
     safe(() => api.setTargetedPlayerSettingForEveryone(id, "opacity", CFG.BASE_OPACITY, true));
@@ -40,20 +44,21 @@ export class HorrorManager {
     if (h.kind === "stalker") {
       S("attackDamage", CFG.STALKER.damage); S("attackInterval", 1200); S("attackRadius", 2.2);
       S("baseRunningSpeed", CFG.STALKER.runSpeed); S("baseWalkingSpeed", 4);
-      this.attachStalker(h);
+      if (!look) this.attachStalker(h);
     } else if (h.kind === "hound") {
       S("attackDamage", CFG.HOUND.damage); S("attackInterval", 900); S("attackRadius", 2.4);
       S("baseWalkingSpeed", CFG.HOUND.patrolSpeed); S("baseRunningSpeed", CFG.HOUND.burstSpeed);
-      this.followHound(h);
+      if (!look) this.followHound(h);
     } else if (h.kind === "watcher") {
       S("attackDamage", 0); S("baseWalkingSpeed", 0); S("baseRunningSpeed", 0);
       safe(() => api.setMobAiState(id, "disabled", null, { hold: true }));
-      this.attachWatcher(h);
+      if (!look) this.attachWatcher(h);
     } else if (h.kind === "mimic") {
       S("attackDamage", CFG.MIMIC.damage); S("attackInterval", 700); S("attackRadius", 2.2);
       S("baseRunningSpeed", CFG.MIMIC.runSpeed); S("baseWalkingSpeed", 5);
-      this.attachMimic(h);
+      if (!look) this.attachMimic(h);
     }
+    if (look) this.look.attach(h); // the redesign owns this monster's parts from here on
   }
 
   attach(h, node, type, opts, off, rot) {
@@ -141,6 +146,7 @@ export class HorrorManager {
   }
 
   remove(h) {
+    this.look.detach(h); // look parts first, while the mob entity still exists
     for (const p of h.parts) deleteMesh(p.eid);
     for (const e of h.orbit) deleteMesh(e);
     h.parts = []; h.orbit = [];
@@ -149,10 +155,11 @@ export class HorrorManager {
     if (i >= 0) this.list.splice(i, 1);
     safe(() => api.despawnMob(h.mobId));
   }
-  despawnAll() { for (const h of this.list.slice()) this.remove(h); }
+  despawnAll() { for (const h of this.list.slice()) this.remove(h); this.look.detachAll(); }
   onMobDespawned(mobId) {
     const h = this.byMob.get(mobId);
     if (!h) return;
+    this.look.detach(h);
     for (const p of h.parts) deleteMesh(p.eid);
     for (const e of h.orbit) deleteMesh(e);
     this.byMob.delete(mobId);
@@ -222,11 +229,22 @@ export class HorrorManager {
       texture: "soul_0", pos1: [pos[0] - 0.4, pos[1], pos[2] - 0.4], pos2: [pos[0] + 0.4, pos[1] + 1.2, pos[2] + 0.4],
       dir1: [-4, 0, -4], dir2: [4, 5, 4], minLifeTime: 0.5, maxLifeTime: 1.4, minEmitPower: 3, maxEmitPower: 7,
       minSize: 0.3, maxSize: 0.7, gravity: [0, -2, 0], manualEmitCount: 70, blendMode: 1,
+      hideDist: 24,
       velocityGradients: [{ timeFraction: 0, factor: 1, factor2: 1 }],
       colorGradients: [{ timeFraction: 0, minColor: [10, 0, 10, 1], maxColor: [90, 0, 30, 1] }],
     }));
-    if (h) { this.chase(h, p ? p.id : null, true); }
+    if (h) { this.chase(h, p ? p.id : null, true); if (CFG.HORROR_LOOK.ENABLED) this.look.reveal(h); }
     if (p) this.ctx.msg(p.id, "IT WAS A MIMIC!", "#ff3333");
+  }
+
+  /** director.onTeammateLost hook: visual-only "it took someone" pose + drips on nearby monsters. */
+  feedAt(pos) { if (CFG.HORROR_LOOK.ENABLED) this.look.feedAt(pos); }
+
+  /** Admin preview: state/tier overrides applied immediately (see !monster / !parts). */
+  adminPreview(state, tier, only = null) {
+    if (!CFG.HORROR_LOOK.ENABLED) return [];
+    if (state === "clear") { this.look.clearPreview(); return []; }
+    return this.look.preview(state, tier, only);
   }
 
   // ---------- queries ----------
@@ -402,6 +420,7 @@ export class HorrorManager {
 
   // ---------- main loop ----------
   update(n) {
+    this.look.update(); // straggler detach + preview stats, even before the guards below
     if (!this.list.length || this.ctx.round.state === "deploying") return; // nothing wakes until the players are actually deployed
     for (const h of this.list.slice()) {
       if (!isValid(h.mobId)) { this.onMobDespawned(h.mobId); continue; }
@@ -410,6 +429,7 @@ export class HorrorManager {
       const mv = [pos[0] - h.pos[0], pos[2] - h.pos[2]];
       if (Math.hypot(mv[0], mv[1]) > 0.08) { const l = Math.hypot(mv[0], mv[1]); h.fwd = [mv[0] / l, mv[1] / l]; }
       h.pos = pos;
+      if (CFG.HORROR_LOOK.ENABLED) this.look.tick(h, n); // visual state machine (read-only off AI fields)
       if (!h.free && h.kind !== "watcher" && this.ctx.director.finale()) { h.free = true; h.wp = null; h.nextPatrol = 0; } // evacuation finale: nowhere is safe, and it re-targets at once
       if (!h.free && this.inSafe(pos)) { this.evict(h); this.syncParts(h, n); continue; }
 
@@ -435,6 +455,7 @@ export class HorrorManager {
   }
 
   syncParts(h, n) {
+    if (CFG.HORROR_LOOK.ENABLED) return; // look layer owns part sync (h.parts/h.orbit stay empty)
     const p = h.pos, f = h.fwd, r = [-f[1], f[0]];
     for (const part of h.parts) {
       const o = part.off, t = part.twitch || 0;
@@ -451,28 +472,30 @@ export class HorrorManager {
   }
 
   stunFx(h) {
+    if (CFG.HORROR_LOOK.ENABLED) return; // look layer runs its own stun burst
     const p = h.pos;
     safe(() => api.playParticleEffect({
       texture: "glint", pos1: [p[0] - 0.4, p[1] + 0.5, p[2] - 0.4], pos2: [p[0] + 0.4, p[1] + 2, p[2] + 0.4],
       dir1: [-1, 0, -1], dir2: [1, 2, 1], minLifeTime: 0.3, maxLifeTime: 0.7, minEmitPower: 1, maxEmitPower: 2,
-      minSize: 0.2, maxSize: 0.4, gravity: [0, 0, 0], manualEmitCount: 8, blendMode: 2,
+      minSize: 0.2, maxSize: 0.4, gravity: [0, 0, 0], manualEmitCount: 8, blendMode: 2, hideDist: 20,
       velocityGradients: [{ timeFraction: 0, factor: 1, factor2: 1 }],
       colorGradients: [{ timeFraction: 0, minColor: [255, 255, 255, 1], maxColor: [255, 255, 160, 1] }],
     }));
   }
 
   fx(h, n) {
+    if (CFG.HORROR_LOOK.ENABLED) return; // look layer runs its own palette particles
     const p = h.pos;
     const base = { pos1: [p[0] - 0.4, p[1] + 0.2, p[2] - 0.4], pos2: [p[0] + 0.4, p[1] + 2, p[2] + 0.4], velocityGradients: [{ timeFraction: 0, factor: 1, factor2: 1 }] };
     if (h.kind === "stalker") {
-      safe(() => api.playParticleEffect({ ...base, texture: "pixel_puff_6", dir1: [-0.4, 0.6, -0.4], dir2: [0.4, 1.4, 0.4], minLifeTime: 0.8, maxLifeTime: 1.6, minEmitPower: 0.5, maxEmitPower: 1.2, minSize: 0.35, maxSize: 0.8, gravity: [0, 0.6, 0], manualEmitCount: 6, blendMode: 1, colorGradients: [{ timeFraction: 0, minColor: [15, 15, 15, 0.9], maxColor: [45, 45, 45, 0.8] }] }));
+      safe(() => api.playParticleEffect({ ...base, texture: "pixel_puff_6", dir1: [-0.4, 0.6, -0.4], dir2: [0.4, 1.4, 0.4], minLifeTime: 0.8, maxLifeTime: 1.6, minEmitPower: 0.5, maxEmitPower: 1.2, minSize: 0.35, maxSize: 0.8, gravity: [0, 0.6, 0], manualEmitCount: 6, blendMode: 1, hideDist: 24, colorGradients: [{ timeFraction: 0, minColor: [15, 15, 15, 0.9], maxColor: [45, 45, 45, 0.8] }] }));
     } else if (h.kind === "hound") {
-      safe(() => api.playParticleEffect({ ...base, pos1: [p[0] - 0.3, p[1] + 0.3, p[2] - 0.3], pos2: [p[0] + 0.3, p[1] + 0.9, p[2] + 0.3], texture: "square_particle", dir1: [-0.2, -1, -0.2], dir2: [0.2, -0.4, 0.2], minLifeTime: 0.5, maxLifeTime: 1, minEmitPower: 0.2, maxEmitPower: 0.8, minSize: 0.08, maxSize: 0.16, gravity: [0, -9, 0], manualEmitCount: 5, blendMode: 1, colorGradients: [{ timeFraction: 0, minColor: [150, 0, 0, 1], maxColor: [220, 10, 10, 1] }] }));
+      safe(() => api.playParticleEffect({ ...base, pos1: [p[0] - 0.3, p[1] + 0.3, p[2] - 0.3], pos2: [p[0] + 0.3, p[1] + 0.9, p[2] + 0.3], texture: "square_particle", dir1: [-0.2, -1, -0.2], dir2: [0.2, -0.4, 0.2], minLifeTime: 0.5, maxLifeTime: 1, minEmitPower: 0.2, maxEmitPower: 0.8, minSize: 0.08, maxSize: 0.16, gravity: [0, -9, 0], manualEmitCount: 5, blendMode: 1, hideDist: 24, colorGradients: [{ timeFraction: 0, minColor: [150, 0, 0, 1], maxColor: [220, 10, 10, 1] }] }));
       if (n >= h.nextSound) { h.nextSound = n + rint(50, 90); this.soundNear(h, "horrorMaleDrone", 0.3, 0.55, 22); }
     } else if (h.kind === "watcher") {
-      safe(() => api.playParticleEffect({ ...base, texture: "glint", dir1: [-1, -1, -1], dir2: [1, 2, 1], minLifeTime: 0.6, maxLifeTime: 1.4, minEmitPower: 1, maxEmitPower: 2.5, minSize: 0.2, maxSize: 0.5, gravity: [0, 0, 0], manualEmitCount: 8, blendMode: 2, colorGradients: [{ timeFraction: 0, minColor: [140, 40, 255, 1], maxColor: [210, 90, 255, 1] }] }));
+      safe(() => api.playParticleEffect({ ...base, texture: "glint", dir1: [-1, -1, -1], dir2: [1, 2, 1], minLifeTime: 0.6, maxLifeTime: 1.4, minEmitPower: 1, maxEmitPower: 2.5, minSize: 0.2, maxSize: 0.5, gravity: [0, 0, 0], manualEmitCount: 8, blendMode: 2, hideDist: 22, colorGradients: [{ timeFraction: 0, minColor: [140, 40, 255, 1], maxColor: [210, 90, 255, 1] }] }));
     } else if (h.kind === "mimic") {
-      safe(() => api.playParticleEffect({ ...base, texture: "soul_0", dir1: [-0.5, 0, -0.5], dir2: [0.5, 1, 0.5], minLifeTime: 0.5, maxLifeTime: 1, minEmitPower: 0.5, maxEmitPower: 1.5, minSize: 0.2, maxSize: 0.4, gravity: [0, 0, 0], manualEmitCount: 4, blendMode: 1, colorGradients: [{ timeFraction: 0, minColor: [20, 0, 20, 1], maxColor: [100, 0, 40, 1] }] }));
+      safe(() => api.playParticleEffect({ ...base, texture: "soul_0", dir1: [-0.5, 0, -0.5], dir2: [0.5, 1, 0.5], minLifeTime: 0.5, maxLifeTime: 1, minEmitPower: 0.5, maxEmitPower: 1.5, minSize: 0.2, maxSize: 0.4, gravity: [0, 0, 0], manualEmitCount: 4, blendMode: 1, hideDist: 24, colorGradients: [{ timeFraction: 0, minColor: [20, 0, 20, 1], maxColor: [100, 0, 40, 1] }] }));
     }
   }
 

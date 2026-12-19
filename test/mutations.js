@@ -17,6 +17,11 @@ const MUTATIONS = [
   { name: "hard timeout releases a stuck camera", file: "camera.js", from: "if (n - L.since <= limit) continue;", to: "continue;" },
   { name: "imports never reduce story progress", file: "store.js", from: "lost: Math.max(keep.story.lost, clean.story.lost)", to: "lost: clean.story.lost" },
   { name: "reduced-effects mode stops the lamp flicker", file: "scenes.js", from: "    if (!reduced) {\n      if (fx.lampOn && n >= fx.nextAt)", to: "    if (true) {\n      if (fx.lampOn && n >= fx.nextAt)" },
+  // ---- monster visual redesign (horrors_look) ----
+  { name: "look cleanup: remove() detaches the look parts", file: "horrors.js", from: "this.look.detach(h); // look parts first, while the mob entity still exists", to: "/* mutated */" },
+  { name: "look budget: each part is only created once per reconcile", file: "horrors_look.js", from: "      if (!spec.node && st.entN >= HL().BUDGET.MAX_PER_MONSTER) continue;\n      this.createPart(h, st, spec, tier, elite);", to: "      if (!spec.node && st.entN >= HL().BUDGET.MAX_PER_MONSTER) continue;\n      this.createPart(h, st, spec, tier, elite);\n      this.createPart(h, st, spec, tier, elite);" },
+  { name: "reduced-effects/calm never snaps: the chase hitch stays off", file: "monster-design.js", from: "const noSnap = reduced || calm;", to: "const noSnap = false;" },
+  { name: "frozen when watched: the AI freeze drives the frozen visual state", file: "horrors_look.js", from: "if (h.frozen) return \"frozen\";", to: "if (false) return \"frozen\";" },
 ];
 
 let bad = 0;
