@@ -112,7 +112,7 @@ export class Classes {
     safe(() => api.playParticleEffect({
       texture: "glint", pos1: [pos[0] - 1, pos[1] + 0.2, pos[2] - 1], pos2: [pos[0] + 1, pos[1] + 1.8, pos[2] + 1],
       dir1: [-3, 0, -3], dir2: [3, 1, 3], minLifeTime: 0.3, maxLifeTime: 0.8, minEmitPower: 3, maxEmitPower: 6,
-      minSize: 0.2, maxSize: 0.4, gravity: [0, 0, 0], manualEmitCount: 40, blendMode: 2,
+      minSize: 0.2, maxSize: 0.4, gravity: [0, 0, 0], manualEmitCount: 40, blendMode: 2, hideDist: 24,
       velocityGradients: [{ timeFraction: 0, factor: 1, factor2: 1 }],
       colorGradients: [{ timeFraction: 0, minColor: [60, 255, 200, 1], maxColor: [120, 255, 255, 1] }],
     }));
@@ -175,7 +175,7 @@ export class Classes {
     safe(() => api.playParticleEffect({
       texture: "glint", pos1: [pos[0] - 0.5, pos[1] + 0.5, pos[2] - 0.5], pos2: [pos[0] + 0.5, pos[1] + 1.5, pos[2] + 0.5],
       dir1: [-9, -1, -9], dir2: [9, 6, 9], minLifeTime: 0.4, maxLifeTime: 1.1, minEmitPower: 6, maxEmitPower: 12,
-      minSize: 0.5, maxSize: 1.1, gravity: [0, 0, 0], manualEmitCount: 120, blendMode: 2,
+      minSize: 0.5, maxSize: 1.1, gravity: [0, 0, 0], manualEmitCount: 120, blendMode: 2, hideDist: 26,
       velocityGradients: [{ timeFraction: 0, factor: 1, factor2: 1 }],
       colorGradients: [{ timeFraction: 0, minColor: [255, 255, 255, 1], maxColor: [255, 255, 170, 1] }],
     }));

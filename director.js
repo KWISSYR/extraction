@@ -336,6 +336,7 @@ export class Director {
     }
     const f = c.facility;
     if (f.ready) f.blink(f.lamps.filter((l) => Math.hypot(l[0] - pos[0], l[2] - pos[2]) <= F.LAMP_RADIUS), F.LAMP_HOLD);
+    if (c.horrors) c.horrors.feedAt(pos); // visual-only: nearby monsters take the "it took someone" pose
   }
 
   // ---------------------------------------------------------------- closets

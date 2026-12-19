@@ -70,6 +70,42 @@ export class Admin {
         c.msg(p.id, art ? "Dropped " + art.name + " next to you." : "Usage: !spawnart <artifact id|random> (see config.js ARTIFACTS)", art ? GOLD : "#ff8888");
       },
       scare: () => { c.scares.fire(p, true, true); },
+      monster: () => { // !monster <stalker|hound|watcher|mimic|clear> [state|auto] [tier 0-5] [dist]
+        const kind = (args[0] || "").toLowerCase();
+        if (kind === "clear") {
+          for (const h of c.horrors.list.slice()) if (h.preview) c.horrors.remove(h);
+          c.horrors.adminPreview("clear");
+          return c.msg(p.id, "Preview monsters cleared, overrides reset.", GOLD);
+        }
+        const STATES = ["auto", "idle", "walk", "chase", "windup", "frozen", "stun", "feed", "spawn", "pause"];
+        const state = (args[1] || "auto").toLowerCase();
+        const tier = args[2] != null ? Math.floor(Number(args[2])) : null;
+        const dist = args[3] != null ? Number(args[3]) : 4;
+        if (!["stalker", "hound", "watcher", "mimic"].includes(kind) || !STATES.includes(state)
+          || (args[2] != null && !(tier >= 0 && tier <= 5)) || !(dist >= 2 && dist <= 30)) {
+          return c.msg(p.id, "Usage: !monster <stalker|hound|watcher|mimic|clear> [state|auto] [tier 0-5] [dist]", "#ff8888");
+        }
+        const pos = safe(() => api.getPosition(p.id), null);
+        if (!pos) return;
+        const f = safe(() => api.getPlayerFacingInfo(p.id).dir, [0, 0, 1]);
+        const d = vnorm([f[0], 0, f[2]]);
+        const at = vadd(pos, vscale(d[0] || d[2] ? d : [0, 0, 1], dist));
+        const h = c.horrors.spawn(kind, at[0], at[1], at[2]);
+        if (!h) return c.msg(p.id, "Spawn failed (area protected or mob cap reached).", "#ff8888");
+        h.free = true; // owner test spawns ignore the safe zone
+        h.preview = true;
+        if (kind === "mimic" && state !== "auto" && state !== "idle") c.horrors.look.reveal(h);
+        const r = c.horrors.adminPreview(state === "auto" ? null : state, tier, h);
+        const got = r && r[0];
+        c.msg(p.id, "Spawned " + kind + (got ? " \u00b7 state " + got.state + " \u00b7 tier " + got.tier + " \u00b7 " + got.attach + " att + " + got.ent + " parts" : ""), GOLD);
+      },
+      parts: () => { // budget / part census for the redesign (see MONSTER_REDESIGN.md)
+        const s = c.horrors.look.stats();
+        if (!CFG.HORROR_LOOK.ENABLED) return c.msg(p.id, "Horror look is OFF (v9 parts).", GOLD);
+        c.msg(p.id, "parts \u00b7 monsters " + s.monsters + " \u00b7 attachments " + s.attach + " \u00b7 entities " + s.ent
+          + " (" + s.box + " Box, " + s.gated + " gated) \u00b7 live " + s.live + "/400 \u00b7 tiers [" + s.tiers.join(",") + "]"
+          + " \u00b7 fixed~" + CFG.HORROR_LOOK.BUDGET.BOX_FIXED_EST + " \u00b7 degrade over " + CFG.HORROR_LOOK.BUDGET.LIVE_TOTAL, GOLD);
+      },
       sound: () => { // audition any sound name in-game: !sound <name> [volume 0-1] [rate 0.5-2]
         const name = args[0] || "";
         if (!/^[A-Za-z0-9_.-]{1,40}$/.test(name)) return c.msg(p.id, "Usage: !sound <name> [volume] [rate]. Known names: " + CFG.FEAR.PALETTE.join(", "), "#ff8888");
